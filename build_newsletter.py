@@ -283,6 +283,14 @@ def _load_quarterly(path="usdc_quarterly.json"):
         print(f"[경고] {path} 읽기 실패 (무시): {e}")
         return []
 
+def _dist_ratio(q):
+    """유통비용 비율 = 유통비용 ÷ (총매출 − 일회성 매출). 일회성(예: ARC 프리세일)은 유통비용이 붙지 않아 분모에서 제외."""
+    rev, dist = q.get("총매출_M"), q.get("유통비용_M")
+    if not rev or dist is None:
+        return None
+    base = rev - (q.get("일회성_M") or 0)
+    return dist / base if base > 0 else None
+
 def _section_usdc(m, chains, peg, tbill, quarters):
     html = f'''
     <h2 style="{H2}">⑥ USDC 트래킹</h2>
@@ -291,8 +299,8 @@ def _section_usdc(m, chains, peg, tbill, quarters):
     # 최근 확정 유통비용 비율 (분기 수동 입력)
     dist_ratio = None
     for q in reversed(quarters):
-        if q.get("총매출_M") and q.get("유통비용_M") is not None:
-            dist_ratio = q["유통비용_M"] / q["총매출_M"]
+        dist_ratio = _dist_ratio(q)
+        if dist_ratio is not None:
             break
 
     # ── 신호 박스 ──
@@ -415,7 +423,8 @@ def _section_usdc(m, chains, peg, tbill, quarters):
             return "—" if v is None else fmt.format(v)
         trs = ""
         for q in quarters:
-            ratio = (q["유통비용_M"] / q["총매출_M"] * 100) if q.get("총매출_M") and q.get("유통비용_M") is not None else None
+            r_ = _dist_ratio(q)
+            ratio = r_ * 100 if r_ is not None else None
             trs += f'''
         <tr>
           <td style="padding:6px 10px;border-top:1px solid #eee;">{q["분기"]}</td>
@@ -430,7 +439,7 @@ def _section_usdc(m, chains, peg, tbill, quarters):
       <tr style="background:#f0f1f3;color:#555;font-size:12px;">
         <th style="padding:6px 10px;text-align:left;">분기</th>
         <th style="padding:6px 10px;text-align:right;">총매출</th>
-        <th style="padding:6px 10px;text-align:right;">유통비용 비율</th>
+        <th style="padding:6px 10px;text-align:right;">유통비용 비율<br><span style="font-weight:400;font-size:10px;">일회성 제외</span></th>
         <th style="padding:6px 10px;text-align:right;">준비금 수익률</th>
         <th style="padding:6px 10px;text-align:right;">기말 USDC</th>
         <th style="padding:6px 10px;text-align:left;">메모</th>

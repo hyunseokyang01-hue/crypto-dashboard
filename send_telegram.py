@@ -48,6 +48,32 @@ def _split(text, max_len=MAX_LEN):
     return chunks
 
 
+def _usdc_lines():
+    """⑥ USDC 트래킹 신호 2줄 (대시보드와 같은 기준). 수집 실패 시 1줄 안내 후 계속."""
+    try:
+        m = crypto_fetch.fetch_usdc_metrics()
+    except Exception as e:
+        print(f"[경고] 텔레그램 USDC 수집 실패 (무시): {e}")
+        return ["🔵 <b>USDC</b>  수집 불가"]
+    up = m["30d순발행_B"] >= 0
+    out = [
+        f"🔵 <b>USDC</b>  ${m['유통량_B']:,.1f}B  30d {m['30d%']:+.1f}% "
+        f"(순발행 {m['30d순발행_B']:+.2f}B) · 점유율 {m['점유율%']:.1f}%",
+    ]
+    if m["연속상환주"] >= 3:
+        sig = f"⚠️ 주간 상환 우위 {m['연속상환주']}주 연속 — 매수 보류 구간"
+    else:
+        sig = f"{'🟢 증가' if up else '🔴 감소'} 추세 · 주간 상환 연속 {m['연속상환주']}주 (3주↑ 경고)"
+    out.append(f"  {sig}")
+    try:
+        peg = crypto_fetch.fetch_usdc_peg()
+        if peg["가격"] is not None and peg["가격"] < peg["경고기준"]:
+            out.append(f"  🚨 페그 이탈 ${peg['가격']:.4f}")
+    except Exception as e:
+        print(f"[경고] 텔레그램 페그 수집 실패 (무시): {e}")
+    return out
+
+
 def build_summary():
     today   = datetime.date.today().isoformat()
     prices  = crypto_fetch.fetch_prices()
@@ -78,6 +104,7 @@ def build_summary():
 
     stable_b = stable["총시총_USD"] / 1e9
     lines.append(f"💵 <b>스테이블 시총</b>  ${stable_b:,.1f}B")
+    lines.extend(_usdc_lines())
 
     lines.append(
         f"⏳ <b>반감기</b>  D-{halving['D-day']} / "
