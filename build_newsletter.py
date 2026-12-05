@@ -260,6 +260,271 @@ def _section_news(news):
     <div style="{WHY}">법률·기술·지정학 중장기 내러티브 (최근 7일)</div>
     {blocks}'''
 
+# ══════════════════════════════════════════════════════════════
+# ⑥ USDC 트래킹 / ⑦ 스테이블코인 관련주 브리핑
+#   수집 실패 시 해당 블록만 '수집 불가' 표기 (펀딩비와 같은 방식 — 뉴스레터 전체는 계속 생성)
+# ══════════════════════════════════════════════════════════════
+UP, DOWN = "#2f8f5b", "#c0392b"
+GRID3 = "display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0 12px;"
+NA = '<div style="font-size:13px;color:#999;margin:8px 0;">수집 불가 — 다음 실행 때 재시도</div>'
+
+def _signed(v, unit="", digits=2):
+    if v is None:
+        return "—"
+    color = UP if v >= 0 else DOWN
+    return f'<span style="color:{color};">{"+" if v >= 0 else ""}{v:,.{digits}f}{unit}</span>'
+
+def _load_quarterly(path="usdc_quarterly.json"):
+    full = os.path.join(os.path.dirname(os.path.abspath(__file__)), path)
+    try:
+        with open(full, encoding="utf-8-sig") as f:
+            return json.load(f).get("quarters", [])
+    except Exception as e:
+        print(f"[경고] {path} 읽기 실패 (무시): {e}")
+        return []
+
+def _section_usdc(m, chains, peg, tbill, quarters):
+    html = f'''
+    <h2 style="{H2}">⑥ USDC 트래킹</h2>
+    <div style="{WHY}">Circle 매출 ≈ USDC 잔액 × 단기금리 — 잔액이 다시 늘어나는지가 핵심. 감소 지속 시 매수 보류</div>'''
+
+    # 최근 확정 유통비용 비율 (분기 수동 입력)
+    dist_ratio = None
+    for q in reversed(quarters):
+        if q.get("총매출_M") and q.get("유통비용_M") is not None:
+            dist_ratio = q["유통비용_M"] / q["총매출_M"]
+            break
+
+    # ── 신호 박스 ──
+    if m:
+        up = m["30d순발행_B"] >= 0
+        lines = [f'{"🟢" if up else "🔴"} 30일 순발행 <b>{_signed(m["30d순발행_B"], "B")}</b> '
+                 f'({_signed(m["30d%"], "%")}) — {"증가" if up else "감소"} 추세']
+        if m["연속상환주"] >= 3:
+            lines.append(f'⚠️ 주간 상환 우위 <b>{m["연속상환주"]}주 연속</b> — 추가 매수 보류 구간')
+        elif m["연속상환주"] > 0:
+            lines.append(f'주간 상환 우위 {m["연속상환주"]}주 연속 (3주 이상이면 경고)')
+        else:
+            lines.append('최근 주 순발행 플러스')
+        if peg and peg.get("가격") is not None and peg["가격"] < peg["경고기준"]:
+            lines.append(f'🚨 페그 이탈 — USDC ${peg["가격"]:.4f}')
+        html += f'''
+    <div style="background:#f8f8f8;border-radius:8px;padding:14px 16px;margin:6px 0 10px;font-size:14px;line-height:1.8;">
+      {"<br>".join(lines)}
+      <div style="font-size:11px;color:#aaa;margin-top:4px;">DefiLlama 기준일 {m["기준일"]}</div>
+    </div>'''
+
+    # ── KPI 카드 ──
+    cards = ""
+    if m:
+        cards += _card("USDC 유통량", f'${m["유통량_B"]:,.1f}B', f'30일 {_signed(m["30d%"], "%")}')
+        cards += _card("순발행 7일 / 30일", f'{_signed(m["7d순발행_B"], "B")} / {_signed(m["30d순발행_B"], "B")}',
+                       "발행−상환 (일별 유통량 차분 프록시)")
+        cards += _card("스테이블 점유율", f'USDC {m["점유율%"]:.1f}% · USDT {m["USDT점유율%"]:.1f}%',
+                       f'USDC 30일 변화 {_signed(m["점유율30d변화pp"], "%p")}')
+    if tbill:
+        cards += _card("3개월 미 국채금리", f'{tbill["금리%"]:.2f}%', f'준비금 수익률 상한 프록시 · {tbill["기준일"]}')
+    if m and tbill:
+        gross = m["유통량_B"] * tbill["금리%"] / 100
+        why = "유통량 × 3M 금리 [추정]"
+        body = f"${gross:,.2f}B"
+        if dist_ratio is not None:
+            body += f' → Circle 몫 ${gross * (1 - dist_ratio):,.2f}B'
+            why += f" · 유통비용 {dist_ratio*100:.0f}% 차감"
+        cards += _card("연환산 준비금 수익", body, why)
+    if peg:
+        pv = peg.get("가격")
+        cards += _card("페그", f"${pv:.4f}" if pv is not None else "가격 미제공",
+                       f'{peg["경고기준"]} 미만이면 경고')
+    html += f'<div style="{GRID3}">{cards}</div>' if cards else NA
+
+    # ── 차트 ──
+    if m:
+        s, f = m["시계열"], m["일별순발행"]
+        wk = m["주간순발행"]
+        wk_vals = [w["순발행_B"] for w in wk]
+        html += f'''
+    <div style="display:flex;gap:16px;margin-top:16px;flex-wrap:wrap;">
+      <div style="flex:1;min-width:280px;"><canvas id="chartUSDC"></canvas></div>
+      <div style="flex:1;min-width:280px;"><canvas id="chartUSDCShare"></canvas></div>
+    </div>
+    <div style="display:flex;gap:16px;margin-top:16px;flex-wrap:wrap;">
+      <div style="flex:1;min-width:280px;"><canvas id="chartUSDCFlow"></canvas></div>
+      <div style="flex:1;min-width:280px;"><canvas id="chartUSDCWeek"></canvas></div>
+    </div>
+    <script>
+    const usdcBarColor = vals => vals.map(v => v >= 0 ? "rgba(47,143,91,0.75)" : "rgba(192,57,43,0.75)");
+    new Chart(document.getElementById("chartUSDC"), {{
+      type: "line",
+      data: {{ labels: {json.dumps(s["날짜"])},
+        datasets: [{{ label: "USDC 유통량 (B$, 90일)", data: {json.dumps(s["유통량_B"])},
+          borderColor: "#2775ca", backgroundColor: "rgba(39,117,202,0.08)",
+          borderWidth: 2, pointRadius: 0, tension: 0.3, fill: true }}] }},
+      options: {{ plugins: {{ legend: {{ display: true }} }} }}
+    }});
+    new Chart(document.getElementById("chartUSDCShare"), {{
+      type: "line",
+      data: {{ labels: {json.dumps(s["날짜"])},
+        datasets: [{{ label: "USDC 점유율 (%, 90일)", data: {json.dumps(s["점유율%"])},
+          borderColor: "#8e44ad", backgroundColor: "rgba(142,68,173,0.08)",
+          borderWidth: 2, pointRadius: 0, tension: 0.3 }}] }},
+      options: {{ plugins: {{ legend: {{ display: true }} }} }}
+    }});
+    const usdcFlow = {json.dumps(f["순발행_B"])};
+    new Chart(document.getElementById("chartUSDCFlow"), {{
+      type: "bar",
+      data: {{ labels: {json.dumps(f["날짜"])},
+        datasets: [{{ label: "일별 순발행 (B$, 30일)", data: usdcFlow, backgroundColor: usdcBarColor(usdcFlow) }}] }},
+      options: {{ plugins: {{ legend: {{ display: true }} }} }}
+    }});
+    const usdcWeek = {json.dumps(wk_vals)};
+    new Chart(document.getElementById("chartUSDCWeek"), {{
+      type: "bar",
+      data: {{ labels: {json.dumps([w["주"] for w in wk])},
+        datasets: [{{ label: "주간 순발행 (B$, 8주 · 주말일 기준)", data: usdcWeek, backgroundColor: usdcBarColor(usdcWeek) }}] }},
+      options: {{ plugins: {{ legend: {{ display: true }} }} }}
+    }});
+    </script>'''
+
+    # ── 체인별 분포 ──
+    html += '<div style="font-size:13px;font-weight:700;color:#555;margin:22px 0 6px;">체인별 분포</div>'
+    if chains:
+        rows = ""
+        for c in chains["체인"]:
+            hl = c["체인"] == "Base"
+            color = "#1652f0" if hl else "#9aa5b1"
+            rows += f'''
+      <div style="display:flex;align-items:center;margin:5px 0;font-size:13px;">
+        <div style="width:110px;color:#333;{"font-weight:700;" if hl else ""}">{c["체인"]}</div>
+        <div style="flex:1;background:#f0f1f3;border-radius:4px;height:16px;">
+          <div style="width:{c["비중%"]}%;height:100%;background:{color};border-radius:4px;"></div>
+        </div>
+        <div style="width:150px;text-align:right;color:#666;font-size:12px;">${c["잔액_B"]:,.1f}B · {c["비중%"]:.1f}%</div>
+      </div>'''
+        base = chains.get("Base비중%")
+        rows += (f'<div style="font-size:11px;color:#aaa;margin-top:4px;">Base = Coinbase 체인 → Coinbase 의존도 프록시'
+                 f'{f" (현재 {base:.1f}%)" if base is not None else ""}. Open USD 확산 시 이 비중 변화 확인</div>')
+        html += rows
+    else:
+        html += NA
+
+    # ── 분기 실적 (수동 입력: usdc_quarterly.json) ──
+    html += '<div style="font-size:13px;font-weight:700;color:#555;margin:22px 0 6px;">Circle 분기 지표 (수동 입력 · usdc_quarterly.json)</div>'
+    if quarters:
+        def cell(v, fmt):
+            return "—" if v is None else fmt.format(v)
+        trs = ""
+        for q in quarters:
+            ratio = (q["유통비용_M"] / q["총매출_M"] * 100) if q.get("총매출_M") and q.get("유통비용_M") is not None else None
+            trs += f'''
+        <tr>
+          <td style="padding:6px 10px;border-top:1px solid #eee;">{q["분기"]}</td>
+          <td style="padding:6px 10px;text-align:right;border-top:1px solid #eee;">{cell(q.get("총매출_M"), "${:,.0f}M")}</td>
+          <td style="padding:6px 10px;text-align:right;border-top:1px solid #eee;">{cell(ratio, "{:.0f}%")}</td>
+          <td style="padding:6px 10px;text-align:right;border-top:1px solid #eee;">{cell(q.get("준비금수익률%"), "{:.1f}%")}</td>
+          <td style="padding:6px 10px;text-align:right;border-top:1px solid #eee;">{cell(q.get("기말USDC_B"), "${:,.1f}B")}</td>
+          <td style="padding:6px 10px;border-top:1px solid #eee;font-size:11px;color:#888;">{q.get("메모", "")}</td>
+        </tr>'''
+        html += f'''
+    <table style="width:100%;border-collapse:collapse;font-size:13px;">
+      <tr style="background:#f0f1f3;color:#555;font-size:12px;">
+        <th style="padding:6px 10px;text-align:left;">분기</th>
+        <th style="padding:6px 10px;text-align:right;">총매출</th>
+        <th style="padding:6px 10px;text-align:right;">유통비용 비율</th>
+        <th style="padding:6px 10px;text-align:right;">준비금 수익률</th>
+        <th style="padding:6px 10px;text-align:right;">기말 USDC</th>
+        <th style="padding:6px 10px;text-align:left;">메모</th>
+      </tr>{trs}
+    </table>'''
+    else:
+        html += NA
+
+    html += ('<div style="font-size:11px;color:#aaa;margin-top:10px;">출처: DefiLlama stablecoins · Yahoo ^IRX · Circle 분기보고서. '
+             '순발행은 일별 유통량 차분 프록시 — 공식 주간 발행·상환은 circle.com/transparency 에서 대조.</div>')
+    return html
+
+
+STOCK_COLORS = {"CRCL": "#7b61ff", "COIN": "#1652f0", "HOOD": "#00a86b", "BTC-USD": "#f7931a"}
+
+def _section_stable_briefing(briefings, trend):
+    html = f'''
+    <h2 style="{H2}">⑦ 스테이블코인 관련주 브리핑</h2>
+    <div style="{WHY}">반도체 대시보드 '종목 브리핑'과 같은 지표 · BTC 대비 디커플링 여부 확인</div>'''
+
+    # ── 6개월 추이 (주간, 첫 주=100) ──
+    if trend:
+        ds = []
+        for t, vals in trend["지수"].items():
+            is_bench = t == trend["기준"]
+            ds.append({"label": f'{t} ({vals[-1]:.0f})', "data": vals,
+                       "borderColor": STOCK_COLORS.get(t, "#888"), "borderWidth": 2,
+                       "borderDash": [6, 4] if is_bench else [], "pointRadius": 2, "tension": 0.3, "fill": False})
+        html += f'''
+    <div style="font-size:13px;font-weight:700;color:#555;margin:6px 0;">6개월 추이 (주간 · 첫 주=100 · 점선=BTC)</div>
+    <div><canvas id="chartStableTrend" style="width:100%;height:300px;"></canvas></div>
+    <script>
+    new Chart(document.getElementById("chartStableTrend"), {{
+      type: "line",
+      data: {{ labels: {json.dumps([d[2:] for d in trend["날짜"]])}, datasets: {json.dumps(ds, ensure_ascii=False)} }},
+      options: {{ responsive: true, plugins: {{ legend: {{ display: true }} }} }}
+    }});
+    </script>
+    <div style="font-size:11px;color:#aaa;margin:4px 0 14px;">관련주가 BTC 점선과 같이 움직이면 '크립토 바스켓'으로 거래되는 중, 벌어지면 디커플링.</div>'''
+    else:
+        html += NA
+
+    # ── 종목 카드 (semi 종목 브리핑과 동일 필드) ──
+    if not briefings:
+        return html + NA
+    def stat(label, value):
+        return (f'<div><div style="font-size:11px;color:#888;">{label}</div>'
+                f'<div style="font-size:14px;font-weight:600;">{value}</div></div>')
+    for b in briefings:
+        news = "".join(
+            f'<div style="padding:3px 0;font-size:12px;"><a href="{n["링크"]}" style="color:#1a4ba8;text-decoration:none;">▸ {n["제목"]}</a>'
+            f'<span style="color:#aaa;font-size:10px;"> · {n.get("출처") or ""}</span></div>'
+            for n in (b.get("news") or []))
+        html += f'''
+    <div style="border:1px solid #e4e6e9;border-radius:8px;padding:14px 16px;margin:10px 0;">
+      <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:10px;">
+        <span style="font-size:17px;font-weight:700;color:#111;">{b["ticker"]}</span>
+        <span style="font-size:12px;color:#888;">{b.get("krName") or ""} · {b["name"]}</span>
+        <span style="font-size:16px;font-weight:700;margin-left:auto;">${b["price"]:,.2f}</span>
+        <span style="font-size:10px;color:#aaa;">{b["date"]}</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px;">
+        {stat("1D", _pct(b["d1"]))}{stat("7D", _pct(b["d7"]))}{stat("30D", _pct(b["d30"]))}{stat("YTD", _pct(b["ytd"]))}
+        {stat("52주 고점比", _pct(b["offHigh52w"]))}
+        {stat("거래량/21일평균", "—" if b["volRatioPct"] is None else f'{b["volRatioPct"]:.0f}%')}
+        {stat("공매도/유통주식", "수집 불가" if b["shortPctFloat"] is None else f'{b["shortPctFloat"]:.2f}%')}
+        {stat("Days to Cover", "—" if b["shortRatio"] is None else b["shortRatio"])}
+      </div>
+      {f'<div style="border-top:1px solid #eee;margin-top:10px;padding-top:6px;">{news}</div>' if news else ""}
+    </div>'''
+    return html
+
+def _collect_usdc_and_stocks():
+    """⑥⑦ 데이터 수집. 항목별 실패는 None으로 두고 계속 (펀딩비와 같은 처리)."""
+    def safe(label, fn, *a):
+        try:
+            return fn(*a)
+        except Exception as e:
+            print(f"[경고] {label} 수집 실패 (무시): {type(e).__name__}: {e}")
+            return None
+    m      = safe("USDC 지표", crypto_fetch.fetch_usdc_metrics)
+    chains = safe("USDC 체인분포", crypto_fetch.fetch_usdc_chains)
+    peg    = safe("USDC 페그", crypto_fetch.fetch_usdc_peg)
+    tbill  = safe("3M 국채금리", crypto_fetch.fetch_tbill_3m)
+    trend  = safe("관련주 추이", crypto_fetch.fetch_stable_trend)
+    briefings = []
+    for t, kr in crypto_fetch.STABLE_STOCKS.items():
+        b = safe(f"{t} 브리핑", crypto_fetch.fetch_one_briefing, t, kr)
+        if b is None:
+            continue
+        b["news"] = safe(f"{t} 뉴스", crypto_news.fetch_ticker_news, t, b["name"]) or []
+        briefings.append(b)
+    return m, chains, peg, tbill, trend, briefings
+
 def build_html():
     prices        = crypto_fetch.fetch_prices()
     price_series  = crypto_fetch.fetch_price_series()
@@ -276,6 +541,8 @@ def build_html():
     stable_stocks = crypto_fetch.fetch_stable_stocks()
     news          = crypto_news.fetch_news()
     bills_html    = render_html()
+    usdc_m, usdc_chains, usdc_peg, tbill, stable_trend, stable_briefings = _collect_usdc_and_stocks()
+    quarters      = _load_quarterly()
 
     today = datetime.date.today().isoformat()
 
@@ -292,6 +559,8 @@ def build_html():
   {_section_halving(halving_cyc)}
   {bills_html}
   {_section_news(news)}
+  {_section_usdc(usdc_m, usdc_chains, usdc_peg, tbill, quarters)}
+  {_section_stable_briefing(stable_briefings, stable_trend)}
 </body></html>"""
 
 if __name__ == "__main__":

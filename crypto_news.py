@@ -94,6 +94,12 @@ def fetch_news(keywords=KEYWORDS, langs=LANGS):
     return out
 
 
+def fetch_ticker_news(ticker, name=None, limit=3):
+    """종목별 헤드라인 — ⑦ 관련주 브리핑 카드용. 영어 뉴스만.
+    semi-dashboard/semi_news.fetch_ticker_news와 동일."""
+    q = f'"{name}" stock' if name else f"{ticker} stock"
+    return _fetch_one(q, LANGS["영어"], limit=limit)
+
 if __name__ == "__main__":
     news = fetch_news()
     print(f"=== 총 {len(news)}건 수집 (최근 {RECENT_DAYS}일) ===\n")
